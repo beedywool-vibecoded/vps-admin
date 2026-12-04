@@ -2,5 +2,5 @@
 # mode by tools/build-panel.sh. Pages are changed there, never here.
 # Bump: tools/build-panel.sh --pin <tag> (writes tag and commit), then commit this file.
 repo=beedywool-vibecoded/vps-admin-client
-tag=v0.2.0
-commit=e325cd9a90d89c4311b293962e3275bf5dc5c58b
+tag=v0.2.1
+commit=dbe46979d645965d7127540736378c224e35934b
