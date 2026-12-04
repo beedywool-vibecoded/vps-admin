@@ -45,20 +45,24 @@ jobs:
           fi
           echo "No AI co-author trailers in ${range}."
 
+  # The panel is vps-admin-client's web app in panel mode, at the version pinned in web/panel.pin:
+  # downloaded from the public repo (no token), built into the embed folder, then embedded.
   panel:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run build
+          node-version: 24
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: tools/build-panel.sh
+      - name: The agent embeds and serves it
+        run: |
+          test -f internal/web/dist/index.html
+          go build -o /tmp/vps-admin ./cmd/vps-admin
+          go test ./internal/web/...
 
   agent:
     runs-on: ubuntu-latest

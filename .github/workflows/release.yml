@@ -23,16 +23,13 @@ jobs:
           go-version-file: go.mod
 
       - uses: actions/setup-node@v5
-        if: hashFiles('web/package.json') != ''
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          node-version: 24
 
+      # vps-admin-client's web app in panel mode, at the version pinned in web/panel.pin (public
+      # source, no token), built into internal/web/dist for the embed
       - name: Build the panel
-        if: hashFiles('web/package.json') != ''
-        working-directory: web
-        run: npm ci && npm run build
+        run: tools/build-panel.sh && test -f internal/web/dist/index.html
 
       - run: go test ./...
 

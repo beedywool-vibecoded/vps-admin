@@ -243,7 +243,7 @@ Ouvre ensuite le domaine, tape le code, crée ta passkey. Pour le client PWA ou 
 <tr><td><code>internal/alerts</code></td><td>Surveillance des conteneurs et des disques, webhook d'alerte (réglé dans le panel et le client).</td></tr>
 <tr><td><code>internal/update</code></td><td>Releases signées, installation.</td></tr>
 <tr><td><code>internal/store</code></td><td>SQLite en pur Go (binaire statique), historique append-only.</td></tr>
-<tr><td><code>web/</code></td><td>Panel Vue 3 + Vite, Material 3 Expressive, palette Material You générée depuis une couleur de base.</td></tr>
+<tr><td><code>web/panel.pin</code></td><td>Version du panel embarqué : le panel est l'app web de <a href="https://github.com/beedywool-vibecoded/vps-admin-client">vps-admin-client</a> (une app, deux builds), construite en mode panel par <code>tools/build-panel.sh</code>.</td></tr>
 <tr><td><code>deploy/</code></td><td>Installeur, unité systemd, <code>preflight.sh</code> (retour arrière).</td></tr>
 </table>
 
@@ -254,11 +254,30 @@ Ouvre ensuite le domaine, tape le code, crée ta passkey. Pour le client PWA ou 
 <img src=".github/assets/section-dev-dark.svg#gh-dark-mode-only" alt="06 | Développement" width="100%">
 
 ```sh
-cd web && npm ci && npm run build && cd ..      # le panel est compilé dans internal/web/dist
+tools/build-panel.sh                            # le panel épinglé, compilé dans internal/web/dist
 go test ./...
 go run ./cmd/vps-admin serve -config dev.json   # 127.0.0.1:7171 par défaut
 go run ./cmd/vps-admin pair -config dev.json
 ```
+
+<details>
+<summary><b>Le panel web</b></summary>
+
+<br>
+
+Le panel n'est plus dans ce repo : c'est l'app web de [vps-admin-client](https://github.com/beedywool-vibecoded/vps-admin-client),
+la même que le client téléphone, construite en **mode panel** (un seul serveur, sa propre origine, cookie de session et
+passkey). Une page se change là-bas, une seule fois pour les deux.
+
+- `web/panel.pin` épingle la version : un tag du repo public et son commit. `tools/build-panel.sh` télécharge
+  ce commit (archive codeload, sans git ni jeton), lance `npm ci` et `npm run build:panel`, et écrit le résultat
+  dans `internal/web/dist`, que le binaire embarque. Il faut Node 24.
+- Monter de version : taguer vps-admin-client (`vX.Y.Z`), puis `tools/build-panel.sh --pin vX.Y.Z` ici et committer
+  `web/panel.pin`. La CI construit le panel épinglé ; la release l'embarque.
+- Développer le panel avec un clone local : `tools/build-panel.sh --local ../vps-admin-client`, puis `go build`.
+  Ou `npm run dev:panel` dans `vps-admin-client/web`, qui envoie `/api` à l'agent lancé sur :7171.
+
+</details>
 
 <details>
 <summary><b>Tests d'intégration</b></summary>
@@ -280,7 +299,7 @@ go run ./cmd/vps-admin pair -config dev.json
 
 Pousser un tag `vX.Y.Z` lance le workflow `release` :
 
-1. il compile les binaires ;
+1. il construit le panel épinglé (`tools/build-panel.sh`), puis compile les binaires ;
 2. il signe `SHA256SUMS` avec le secret `RELEASE_SIGNING_KEY` ;
 3. il publie la release : un binaire par architecture, `install.sh` et
    `vps-admin-deploy.tar.gz` (les scripts du service en une seule archive, pour garder la

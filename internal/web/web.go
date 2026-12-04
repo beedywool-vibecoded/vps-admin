@@ -1,4 +1,5 @@
-// Package web embeds the built panel (web/ compiled into dist/ by `npm run build`).
+// Package web embeds the built panel: vps-admin-client's web app in panel mode, built into dist/ by
+// tools/build-panel.sh at the version pinned in web/panel.pin.
 package web
 
 import (
@@ -14,7 +15,7 @@ var files embed.FS
 
 const placeholder = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VPS Admin</title></head>
 <body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#141218;color:#E6E0E9;font:16px system-ui,sans-serif">
-<p>The panel is not built. Run <code>npm run build</code> in <code>web/</code>, then rebuild the agent.</p></body></html>`
+<p>The panel is not built. Run <code>tools/build-panel.sh</code>, then rebuild the agent.</p></body></html>`
 
 // Handler serves static assets and falls back to index.html for client-side routes.
 func Handler() http.Handler {
