@@ -154,6 +154,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/apps/{id}/deployments/{dep}", full(s.deploymentLog))
 	mux.Handle("GET /api/apps/{id}/deployments/{dep}/stream", full(s.deploymentStream))
 
+	// Personal API tokens: managed from the panel, used by other apps on two narrow routes (tokens.go)
+	mux.Handle("GET /api/tokens", full(s.tokensList))
+	mux.Handle("POST /api/tokens", full(s.tokenCreate))
+	mux.Handle("DELETE /api/tokens/{id}", full(s.tokenDelete))
+	mux.Handle("GET /api/quick/status", s.withToken(ScopeStatusRead, s.quickStatus))
+	mux.Handle("POST /api/quick/restart", s.withToken(ScopeRestart, s.quickRestart))
+
 	mux.Handle("GET /api/assistant", full(s.assistantSettings))
 	mux.Handle("PUT /api/assistant", full(s.assistantUpdate))
 	mux.Handle("GET /api/assistant/conversations", full(s.conversations))

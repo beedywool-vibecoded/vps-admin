@@ -170,6 +170,19 @@ var migrations = []string{
 	// 8: the variables can go to an .env file instead of the app's environment
 	`ALTER TABLE apps ADD COLUMN env_file INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE apps ADD COLUMN env_path TEXT NOT NULL DEFAULT '';`,
+	// 9: personal API tokens for other apps (Beacon): read the status, restart one chosen target
+	`CREATE TABLE api_tokens (
+		id           TEXT PRIMARY KEY,
+		name         TEXT NOT NULL,
+		scopes       TEXT NOT NULL,
+		target_kind  TEXT NOT NULL DEFAULT '',
+		target       TEXT NOT NULL DEFAULT '',
+		token_hash   BLOB NOT NULL UNIQUE,
+		hint         TEXT NOT NULL,
+		created_by   TEXT NOT NULL DEFAULT '',
+		created_at   INTEGER NOT NULL,
+		last_used_at INTEGER
+	);`,
 }
 
 func Open(dataDir string) (*Store, error) {

@@ -202,6 +202,7 @@ Ouvre ensuite le domaine, tape le code, crée ta passkey. Pour le client PWA ou 
 
 - **Code d'appairage** généré par root : à usage unique, 10 minutes, seul le dernier compte, essais limités.
 - **Web** : passkey obligatoire, cookie `__Host-` `SameSite=Strict`, en-tête anti-CSRF.
+- **Jetons d'API** (Réglages, pour Beacon et d'autres apps) : préfixe `vpt_`, seule l'empreinte SHA-256 est gardée, révocables. Deux droits seulement : lire l'état (serveur, apps, conteneurs : noms et états) et redémarrer **une** app ou **un** conteneur choisi à la création. Jamais de suppression, de déploiement, de mise à jour, ni de variables, secrets ou journaux ; toutes les autres routes les refusent. Limités (30 lectures par minute, 6 redémarrages par heure), chaque redémarrage est dans le journal d'activité.
 - **Client PWA** : jeton par appareil, gardé sur le téléphone derrière le verrouillage de l'app, révocable ; les autres origines ne peuvent appeler l'API qu'avec un jeton d'appareil, jamais avec le cookie du panel.
 - **Journal d'audit** de chaque connexion et de chaque action, avec l'appareil et l'IP.
 
