@@ -158,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/tokens", full(s.tokensList))
 	mux.Handle("POST /api/tokens", full(s.tokenCreate))
 	mux.Handle("DELETE /api/tokens/{id}", full(s.tokenDelete))
+	mux.Handle("GET /api/quick/token", s.withToken("", s.quickToken))
 	mux.Handle("GET /api/quick/status", s.withToken(ScopeStatusRead, s.quickStatus))
 	mux.Handle("POST /api/quick/restart", s.withToken(ScopeRestart, s.quickRestart))
 

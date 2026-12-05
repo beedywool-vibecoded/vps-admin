@@ -99,7 +99,8 @@ func tokenHash(t string) []byte {
 	return h[:]
 }
 
-// withToken runs h only for a personal API token holding scope (never a session or a device).
+// withToken runs h only for a personal API token holding scope (never a session or a device);
+// scope "" accepts any valid token (quickToken: what the token itself may do).
 func (s *Server) withToken(scope string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -117,7 +118,7 @@ func (s *Server) withToken(scope string, h http.HandlerFunc) http.Handler {
 			writeErrorMsg(w, http.StatusUnauthorized, "token_invalid", "This token doesn't work anymore. Make a new one in Settings.")
 			return
 		}
-		if !slices.Contains(t.Scopes, scope) {
+		if scope != "" && !slices.Contains(t.Scopes, scope) {
 			writeErrorMsg(w, http.StatusForbidden, "token_scope", "This token isn't allowed to do that.")
 			return
 		}
@@ -269,6 +270,17 @@ func pct(used, total uint64) int {
 		return 0
 	}
 	return int(used * 100 / total)
+}
+
+// quickToken: GET /api/quick/token (any token): its name, what it may do and the app it may
+// restart, so the app using it offers only what works. Nothing about the server.
+func (s *Server) quickToken(w http.ResponseWriter, r *http.Request) {
+	t := apiTokenFrom(r.Context())
+	out := map[string]any{"name": t.Name, "scopes": t.Scopes}
+	if t.Target != "" {
+		out["target"] = map[string]string{"kind": t.TargetKind, "id": t.Target}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // quickStatus: GET /api/quick/status (status:read).

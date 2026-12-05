@@ -74,6 +74,13 @@ func TestAPITokenReadsStatusOnly(t *testing.T) {
 	if rec := call(h, "GET", "/api/quick/status", made.Token, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"text"`) {
 		t.Fatalf("status: %d %s", rec.Code, rec.Body)
 	}
+	// What it may do, nothing about the server
+	if rec := call(h, "GET", "/api/quick/token", made.Token, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"scopes":["status:read"]`) || strings.Contains(rec.Body.String(), "target") {
+		t.Fatalf("token: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "GET", "/api/quick/token", device, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("device token on quick/token: %d", rec.Code)
+	}
 	// Every other route refuses it: apps, env, deletes, tokens, updates
 	for _, p := range [][2]string{
 		{"GET", "/api/apps"}, {"PUT", "/api/apps/x/env"}, {"DELETE", "/api/apps/x"}, {"GET", "/api/tokens"},
