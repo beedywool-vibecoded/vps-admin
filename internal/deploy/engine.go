@@ -343,6 +343,12 @@ func (e *Engine) srcDir(app store.App, d *store.Deployment, build string) string
 	return filepath.Join(e.DataDir, "builds", fmt.Sprintf("%s-%d", app.ID, d.ID))
 }
 
+// manifestPath lists the files the last tarball wrote in a compose app's kept folder,
+// next to it so the build context doesn't change.
+func (e *Engine) manifestPath(appID string) string {
+	return filepath.Join(e.DataDir, "apps", appID, "src.manifest")
+}
+
 func (e *Engine) fetchAndBuild(ctx context.Context, l *logger, app *store.App, d *store.Deployment, env []string) error {
 	if d.SHA == "" {
 		c, err := e.GitHub.Commit(ctx, app.InstallationID, app.Repo, app.Branch)
@@ -365,7 +371,16 @@ func (e *Engine) fetchAndBuild(ctx context.Context, l *logger, app *store.App, d
 	if err != nil {
 		return err
 	}
-	err = Extract(tar, src)
+	var written []string
+	if app.Build == BuildCompose {
+		var removed []string
+		removed, err = syncSource(tar, src, e.manifestPath(app.ID))
+		if len(removed) > 0 {
+			l.Printf("Removed %d path(s) deleted from the repository", len(removed))
+		}
+	} else {
+		written, err = Extract(tar, src)
+	}
 	tar.Close()
 	if err != nil {
 		return fmt.Errorf("unpack the source: %w", err)
@@ -397,6 +412,9 @@ func (e *Engine) fetchAndBuild(ctx context.Context, l *logger, app *store.App, d
 		os.RemoveAll(dst)
 		os.MkdirAll(filepath.Dir(dst), 0o750)
 		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+		if err := writeManifest(e.manifestPath(app.ID), written); err != nil {
 			return err
 		}
 		app.Build = BuildCompose

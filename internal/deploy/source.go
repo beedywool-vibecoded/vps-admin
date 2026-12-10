@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -149,82 +151,225 @@ EXPOSE 80
 }
 
 // Extract unpacks a GitHub tarball into dst, dropping its top-level folder. Escaping
-// paths, links and device files are refused or skipped.
-func Extract(r io.Reader, dst string) error {
+// paths, links and device files are refused or skipped. Everything goes through an
+// os.Root, so a link left in a kept folder can't make it write outside dst.
+//
+// It returns what it wrote, relative to dst with "/" separators and directories ending
+// in "/", also when it fails halfway. Modes are set explicitly (0644/0755): the agent runs
+// with UMask=0077 and docker COPY keeps the modes, so files would otherwise be 0600 in the
+// image and unreadable by non-root users like nginx's workers.
+func Extract(r io.Reader, dst string) ([]string, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tr := tar.NewReader(gz)
+	abs, err := filepath.Abs(dst)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	var written []string
+	dirs := map[string]bool{}
+	// mkdir creates a folder and its parents, each once per extraction.
+	var mkdir func(rel string) error
+	mkdir = func(rel string) error {
+		if rel == "." || dirs[rel] {
+			return nil
+		}
+		if err := mkdir(path.Dir(rel)); err != nil {
+			return err
+		}
+		name := filepath.FromSlash(rel)
+		if err := root.Mkdir(name, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		if err := root.Chmod(name, 0o755); err != nil {
+			return err
+		}
+		dirs[rel] = true
+		written = append(written, rel+"/")
+		return nil
+	}
+
 	var total int64
 	files := 0
-	root, err := filepath.Abs(dst)
-	if err != nil {
-		return err
-	}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return written, nil
 		}
 		if err != nil {
-			return err
+			return written, err
 		}
 		// GitHub archives wrap everything in "owner-repo-sha/"; pax headers have no slash.
 		_, rel, ok := strings.Cut(h.Name, "/")
 		if !ok || rel == "" {
 			continue
 		}
-		target := filepath.Join(root, filepath.FromSlash(rel))
-		if target != root && !strings.HasPrefix(target, root+string(os.PathSeparator)) {
-			return fmt.Errorf("archive entry escapes the folder: %s", h.Name)
+		target := filepath.Join(abs, filepath.FromSlash(rel))
+		if target != abs && !strings.HasPrefix(target, abs+string(os.PathSeparator)) {
+			return written, fmt.Errorf("archive entry escapes the folder: %s", h.Name)
+		}
+		if target == abs {
+			continue
 		}
 		if files++; files > maxFiles {
-			return errors.New("the repository has too many files")
+			return written, errors.New("the repository has too many files")
 		}
+		rel = filepath.ToSlash(target[len(abs)+1:]) // cleaned
+		name := filepath.FromSlash(rel)
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+			if err := mkdir(rel); err != nil {
+				return written, err
 			}
 		case tar.TypeReg:
 			if total += h.Size; total > maxSource {
-				return errors.New("the repository is larger than 1 GiB")
+				return written, errors.New("the repository is larger than 1 GiB")
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+			if err := mkdir(path.Dir(rel)); err != nil {
+				return written, err
 			}
 			mode := os.FileMode(0o644)
 			if h.Mode&0o111 != 0 {
 				mode = 0o755
 			}
-			os.Remove(target) // compose keeps its folder across redeploys
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			root.Remove(name) // compose keeps its folder across redeploys
+			f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
-				return err
+				return written, err
 			}
+			written = append(written, rel)
 			_, err = io.CopyN(f, tr, h.Size)
+			if err == nil {
+				err = f.Chmod(mode)
+			}
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
 			if err != nil {
-				return err
+				return written, err
 			}
 		case tar.TypeSymlink:
 			// Only links that stay inside the tree, as written in the repo.
 			link := filepath.Join(filepath.Dir(target), h.Linkname)
-			if filepath.IsAbs(h.Linkname) || (link != root && !strings.HasPrefix(link, root+string(os.PathSeparator))) {
+			if filepath.IsAbs(h.Linkname) || (link != abs && !strings.HasPrefix(link, abs+string(os.PathSeparator))) {
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+			if err := mkdir(path.Dir(rel)); err != nil {
+				return written, err
 			}
-			os.Remove(target)
-			if err := os.Symlink(h.Linkname, target); err != nil {
-				return err
+			root.Remove(name)
+			if err := root.Symlink(h.Linkname, name); err != nil {
+				return written, err
 			}
+			written = append(written, rel)
 		}
 	}
+}
+
+// syncSource unpacks the tarball over a folder kept across redeploys (compose), then
+// deletes what the previous tarball wrote and this one no longer has. The list of what
+// was written is kept in manifest, outside the folder, so files the app or the admin
+// created there (data, .env, uploads) are never in it and stay. Without a manifest (the
+// first deploy, or a folder from before this existed) nothing is deleted. It returns the
+// removed paths.
+func syncSource(r io.Reader, dst, manifest string) ([]string, error) {
+	old, hadOld := readManifest(manifest)
+	written, err := Extract(r, dst)
+	if err != nil {
+		// Remember both lists: a later deploy still cleans what this one left halfway.
+		writeManifest(manifest, append(old, written...))
+		return nil, err
+	}
+	var removed []string
+	if hadOld {
+		removed = pruneStale(dst, old, written)
+	}
+	return removed, writeManifest(manifest, written)
+}
+
+func readManifest(p string) ([]string, bool) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, false
+	}
+	var list []string
+	if json.Unmarshal(b, &list) != nil {
+		return nil, false
+	}
+	return list, true
+}
+
+func writeManifest(p string, list []string) error {
+	slices.Sort(list)
+	list = slices.Compact(list)
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// pruneStale removes the entries of old missing from cur: files and links first, then
+// the folders left empty, deepest first. A folder that still holds anything (a file the
+// app created there) stays, and so does a path whose type changed since (a folder where
+// the repo had a file). Entries are resolved through an os.Root: none can reach outside dst.
+func pruneStale(dst string, old, cur []string) []string {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	keep := make(map[string]bool, len(cur))
+	for _, p := range cur {
+		keep[p] = true
+	}
+	var files, dirs, removed []string
+	for _, p := range old {
+		if keep[p] {
+			continue
+		}
+		dir := strings.HasSuffix(p, "/")
+		name := strings.TrimSuffix(p, "/")
+		if name == "" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
+			continue
+		}
+		if dir {
+			dirs = append(dirs, name)
+		} else {
+			files = append(files, name)
+		}
+	}
+	for _, name := range files {
+		if st, err := root.Lstat(filepath.FromSlash(name)); err != nil || st.IsDir() {
+			continue
+		}
+		if root.Remove(filepath.FromSlash(name)) == nil {
+			removed = append(removed, name)
+		}
+	}
+	// A child path is always longer than its parent.
+	slices.SortFunc(dirs, func(a, b string) int { return len(b) - len(a) })
+	for _, name := range dirs {
+		if st, err := root.Lstat(filepath.FromSlash(name)); err != nil || !st.IsDir() {
+			continue
+		}
+		if root.Remove(filepath.FromSlash(name)) == nil { // fails unless empty
+			removed = append(removed, name+"/")
+		}
+	}
+	return removed
 }
 
 // listRoot returns the names at dir, directories with a trailing "/".

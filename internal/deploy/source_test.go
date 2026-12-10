@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -80,7 +81,7 @@ func tarball(t *testing.T, entries []entry) *bytes.Buffer {
 
 func TestExtract(t *testing.T) {
 	dst := t.TempDir()
-	err := Extract(tarball(t, []entry{
+	_, err := Extract(tarball(t, []entry{
 		{name: "pax_global_header", typ: tar.TypeXGlobalHeader},
 		{name: "o-r-abc/", typ: tar.TypeDir},
 		{name: "o-r-abc/index.html", body: "hi", typ: tar.TypeReg},
@@ -106,9 +107,120 @@ func TestExtract(t *testing.T) {
 }
 
 func TestExtractRefusesTraversal(t *testing.T) {
-	err := Extract(tarball(t, []entry{{name: "o-r-abc/../../evil", body: "x", typ: tar.TypeReg}}), t.TempDir())
+	_, err := Extract(tarball(t, []entry{{name: "o-r-abc/../../evil", body: "x", typ: tar.TypeReg}}), t.TempDir())
 	if err == nil {
 		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestExtractModesIgnoreUmask(t *testing.T) {
+	old := syscall.Umask(0o077) // what the systemd unit sets
+	defer syscall.Umask(old)
+	dst := t.TempDir()
+	_, err := Extract(tarball(t, []entry{
+		{name: "o-r-abc/", typ: tar.TypeDir},
+		{name: "o-r-abc/deep/er/a.txt", body: "a", typ: tar.TypeReg},
+	}), dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{"deep": 0o755, "deep/er": 0o755, "deep/er/a.txt": 0o644} {
+		st, err := os.Stat(filepath.Join(dst, p))
+		if err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", p, st.Mode().Perm(), err, want)
+		}
+	}
+}
+
+func TestExtractStaysInsideThroughLinks(t *testing.T) {
+	dst, outside := t.TempDir(), t.TempDir()
+	// Something in a kept folder replaced a repo folder with a link to elsewhere.
+	if err := os.Symlink(outside, filepath.Join(dst, "content")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Extract(tarball(t, []entry{{name: "o-r-abc/content/a.md", body: "x", typ: tar.TypeReg}}), dst)
+	if err == nil {
+		t.Error("write through an escaping link accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "a.md")); err == nil {
+		t.Error("file written outside the folder")
+	}
+}
+
+func TestSyncSourceRemovesDeletedFiles(t *testing.T) {
+	dir := t.TempDir()
+	src, manifest := filepath.Join(dir, "src"), filepath.Join(dir, "src.manifest")
+	os.Mkdir(src, 0o755)
+	sync := func(entries ...entry) []string {
+		t.Helper()
+		removed, err := syncSource(tarball(t, append([]entry{{name: "o-r-abc/", typ: tar.TypeDir}}, entries...)), src, manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return removed
+	}
+	exists := func(p string) bool {
+		_, err := os.Lstat(filepath.Join(src, p))
+		return err == nil
+	}
+
+	// A folder from before manifests existed: an old file nobody can vouch for stays.
+	os.WriteFile(filepath.Join(src, "legacy.md"), []byte("?"), 0o644)
+	if removed := sync(
+		entry{name: "o-r-abc/compose.yaml", body: "services: {}", typ: tar.TypeReg},
+		entry{name: "o-r-abc/content/projects/", typ: tar.TypeDir},
+		entry{name: "o-r-abc/content/projects/a.md", body: "a", typ: tar.TypeReg},
+		entry{name: "o-r-abc/content/projects/b.md", body: "b", typ: tar.TypeReg},
+		entry{name: "o-r-abc/old/x.txt", body: "x", typ: tar.TypeReg},
+		entry{name: "o-r-abc/mixed/y.txt", body: "y", typ: tar.TypeReg},
+		entry{name: "o-r-abc/link", link: "compose.yaml", typ: tar.TypeSymlink},
+	); len(removed) != 0 {
+		t.Errorf("first deploy removed %v", removed)
+	}
+
+	// What the app and the admin add in the folder.
+	os.Mkdir(filepath.Join(src, "data"), 0o755)
+	os.WriteFile(filepath.Join(src, "data", "db.sqlite"), []byte("db"), 0o644)
+	os.WriteFile(filepath.Join(src, ".env"), []byte("K=v"), 0o600)
+	os.WriteFile(filepath.Join(src, "mixed", "upload.png"), []byte("png"), 0o644)
+
+	sync(
+		entry{name: "o-r-abc/compose.yaml", body: "services: {}", typ: tar.TypeReg},
+		entry{name: "o-r-abc/content/projects/", typ: tar.TypeDir},
+		entry{name: "o-r-abc/content/projects/a.md", body: "a2", typ: tar.TypeReg},
+	)
+	for _, p := range []string{"content/projects/b.md", "old/x.txt", "old", "mixed/y.txt", "link"} {
+		if exists(p) {
+			t.Errorf("%s deleted from the repo but still there", p)
+		}
+	}
+	for _, p := range []string{"compose.yaml", "content/projects/a.md", "legacy.md", "data/db.sqlite", ".env", "mixed/upload.png"} {
+		if !exists(p) {
+			t.Errorf("%s should stay", p)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(src, "content/projects/a.md")); string(b) != "a2" {
+		t.Error("file not updated")
+	}
+	// Redeploying the same commit removes nothing.
+	if removed := sync(
+		entry{name: "o-r-abc/compose.yaml", body: "services: {}", typ: tar.TypeReg},
+		entry{name: "o-r-abc/content/projects/a.md", body: "a2", typ: tar.TypeReg},
+	); len(removed) != 0 {
+		t.Errorf("same tree removed %v", removed)
+	}
+}
+
+func TestPruneStaleStaysInside(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	os.Mkdir(src, 0o755)
+	victim := filepath.Join(dir, "victim")
+	os.WriteFile(victim, []byte("keep"), 0o644)
+	os.Symlink(dir, filepath.Join(src, "up"))
+	removed := pruneStale(src, []string{"../victim", "/" + victim, "up/victim", "a/../../victim"}, nil)
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("file outside the folder removed (%v)", removed)
 	}
 }
 
