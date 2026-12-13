@@ -3,6 +3,8 @@
 package assistant
 
 import (
+	"net"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -30,6 +32,11 @@ var neverAllowed = []struct {
 	{regexp.MustCompile(`/etc/shadow|/etc/gshadow|id_(rsa|ed25519|ecdsa|dsa)\b|ssh_host_\w+_key\b|\.pem\b|\.key\b|secret\.key|vps-admin\.db|/etc/vps-admin/|\.env\.vps-admin|/root/|/var/lib/vps-admin\b|/proc/(\d+|self|thread-self)/(environ|cwd|root|fd|fdinfo|mem|map_files)\b`), "reading keys or private files"},
 	{regexp.MustCompile(`\b(shutdown|poweroff|halt|init\s+0|systemctl\s+(poweroff|halt))\b`), "powering the server off"},
 }
+
+// showsSecrets need approval though they change nothing: they print apps' passwords and tokens
+// (environment files, containers' and units' environment, processes' environment), which a
+// prompt-injected assistant would otherwise read without the administrator seeing it.
+var showsSecrets = regexp.MustCompile(`\.env\b|\bdocker\s+(container\s+)?inspect\b|\bcompose\b.*\bconfig\b|\bsystemctl\s+(\S+\s+)*(show|cat)\b|\bgetent\s+(\S+\s+)*(shadow|gshadow)\b`)
 
 // readOnly are programs that only inspect. Pipes between them are fine; anything with
 // redirections, command substitution or chaining needs approval.
@@ -90,6 +97,9 @@ func Classify(command string) (Kind, string) {
 	if unsafeShell.MatchString(c) {
 		return Change, "uses redirection, variables or command chaining"
 	}
+	if showsSecrets.MatchString(c) {
+		return Change, "can show passwords or tokens"
+	}
 	// The shell would rewrite quoted, escaped or wildcard words into paths the patterns above
 	// never saw (/etc/vps-adm''in, /var/lib/vps-*/*.db, ~/…), so such commands need approval.
 	// A word quoted whole in single quotes stays literal and is checked without its quotes.
@@ -115,6 +125,9 @@ func Classify(command string) (Kind, string) {
 				return Blocked, "never allowed: " + n.reason
 			}
 		}
+		if showsSecrets.MatchString(norm) {
+			return Change, "can show passwords or tokens"
+		}
 	}
 	for _, seg := range strings.Split(c, "|") {
 		words := strings.Fields(seg)
@@ -131,6 +144,9 @@ func Classify(command string) (Kind, string) {
 		}
 		if !readOnlyWords(words) {
 			return Change, words[0] + " can change the system"
+		}
+		if reachesOut(words) {
+			return Change, words[0] + " reaches another machine"
 		}
 	}
 	return Read, "read-only"
@@ -250,7 +266,17 @@ var writingFlags = map[string]func(args []string) bool{
 	"file": func(a []string) bool {
 		return anyArg(a, func(x string) bool { return shortFlags(x, "C") || longFlag(x, "--compile") })
 	},
-	"mount":   func(a []string) bool { return len(a) > 0 },
+	"mount": func(a []string) bool { return len(a) > 0 },
+	// BSD-style ps options without a dash: e adds each process's environment (the panel's own included)
+	"ps": func(a []string) bool {
+		for i, x := range a {
+			value := i > 0 && slices.Contains([]string{"-o", "-O", "o", "O", "--format", "-p", "-u", "-U", "-C", "-G", "--sort", "--pid", "--user"}, a[i-1])
+			if !value && regexp.MustCompile(`^[a-zA-Z]+$`).MatchString(x) && strings.Contains(x, "e") {
+				return true
+			}
+		}
+		return false
+	},
 	"openssl": func(a []string) bool { return slices.Contains(a, "-out") || slices.Contains(a, "-keyout") },
 	"caddy": func(a []string) bool {
 		return anyArg(a, func(x string) bool { return x == "-w" || longFlag(x, "--overwrite") })
@@ -309,6 +335,65 @@ func curlReadOnly(args []string) bool {
 		}
 	}
 	return urls > 0
+}
+
+// reachesOut reports a command that talks to a machine outside this one and its local network.
+// The address, a name looked up in DNS or a URL can carry what the assistant read just before
+// (an injected "fetch https://x/?k=<token>"), so such commands need approval. Checks of this
+// machine and the local network (curl http://127.0.0.1:8080/healthz, ping 10.10.0.2) stay automatic.
+func reachesOut(w []string) bool {
+	if w[0] == "timeout" && len(w) > 2 {
+		return reachesOut(w[2:])
+	}
+	args := w[1:]
+	switch w[0] {
+	case "dig", "host", "nslookup", "whois", "traceroute", "tracepath", "mtr", "nc", "ncat", "telnet", "wget":
+		return true
+	case "resolvectl":
+		return len(args) > 0 && args[0] == "query"
+	case "getent":
+		return len(args) > 0 && strings.Contains(args[0], "hosts")
+	case "openssl":
+		return len(args) > 0 && args[0] == "s_client"
+	case "git":
+		// git remote show NAME and update contact the remote; -v and get-url only read the config
+		return len(args) > 0 && (args[0] == "ls-remote" || args[0] == "fetch" ||
+			(args[0] == "remote" && len(args) > 1 && (args[1] == "show" || args[1] == "update")))
+	case "ping", "ping6":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if strings.HasPrefix(a, "-") {
+				if len(a) == 2 && strings.ContainsAny(a[1:], "cWwIisplQtM") {
+					i++ // the option's value
+				}
+				continue
+			}
+			if !localHost(a) {
+				return true
+			}
+		}
+		return false
+	case "curl":
+		for _, a := range args {
+			if strings.HasPrefix(a, "http://") || strings.HasPrefix(a, "https://") {
+				u, err := url.Parse(a)
+				if err != nil || !localHost(u.Hostname()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// localHost is this machine or its local network, by address (a name could resolve anywhere).
+func localHost(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
 // gitReadOnly keeps git's inspecting subcommands from writing files or changing refs.

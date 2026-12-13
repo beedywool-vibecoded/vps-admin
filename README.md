@@ -215,6 +215,7 @@ Ouvre ensuite le domaine, tape le code, crée ta passkey. Pour le client PWA ou 
 - Utilisateur dédié, root seulement pour les commandes de `/etc/sudoers.d/vps-admin`.
 - Variables d'environnement, clé GitHub App et clés des fournisseurs d'IA **chiffrées** (AES-GCM).
 - L'assistant ne peut jamais supprimer de volumes, toucher à SSH ou au pare-feu, lire des clés, ni éteindre le serveur.
+- Ce qui affiche des secrets (fichiers `.env`, `docker inspect`, environnement des services) ou contacte une autre machine que le serveur et son réseau local (curl, ping, dig) attend aussi ton accord.
 
 </td>
 </tr>
