@@ -29,7 +29,7 @@ var neverAllowed = []struct {
 	{regexp.MustCompile(`docker\s+(volume\s+(rm|prune)|system\s+prune.*--volumes)|compose\b.*\bdown\b.*(\s-v\b|--volumes)`), "deleting Docker volumes"},
 	{regexp.MustCompile(`\b(mkfs|wipefs|fdisk|parted|sfdisk)\b|\bdd\b.*\bof=/dev/|\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\s+(/|/\*|~|/(etc|usr|var|home|root|boot|opt|srv))(\s|/?$)`), "destroying disks or system folders"},
 	{regexp.MustCompile(`sshd_config|/etc/ssh/|\bauthorized_keys\b|\b(ufw|firewall-cmd)\s+(?:--\S+\s+)*(allow|deny|reject|limit|delete|disable|reset|insert|route|default|--add|--remove|--set|--reload|--permanent)|\bnft\s+(?:-\S+\s+)*(add|delete|flush|insert|replace|destroy|-f)\b|\b(ip6?tables)(-restore)?\b|/etc/nftables\.conf|systemctl\s+(stop|disable|mask|kill)\s+(ssh|sshd|ufw|nftables|firewalld|fail2ban|vps-admin)\b|\bpasswd\b|\busermod\b|\bchpasswd\b`), "changing SSH access, the firewall or accounts"},
-	{regexp.MustCompile(`/etc/shadow|/etc/gshadow|id_(rsa|ed25519|ecdsa|dsa)\b|ssh_host_\w+_key\b|\.pem\b|\.key\b|secret\.key|vps-admin\.db|/etc/vps-admin/|\.env\.vps-admin|/root/|/var/lib/vps-admin\b|/proc/(\d+|self|thread-self)/(environ|cwd|root|fd|fdinfo|mem|map_files)\b`), "reading keys or private files"},
+	{regexp.MustCompile(`/etc/shadow|/etc/gshadow|id_(rsa|ed25519|ecdsa|dsa)\b|ssh_host_\w+_key\b|\.pem\b|\.key\b|secret\.key|vps-admin\.db|/etc/vps-admin/|\.env\.vps-admin|/root/|/var/lib/vps-admin\b|/proc/\S*/(environ|cwd|root|fd|fdinfo|mem|map_files)\b`), "reading keys or private files"},
 	{regexp.MustCompile(`\b(shutdown|poweroff|halt|init\s+0|systemctl\s+(poweroff|halt))\b`), "powering the server off"},
 }
 
@@ -161,6 +161,9 @@ func readOnlyWords(w []string) bool {
 		if len(w) < 2 || !regexp.MustCompile(`^(`+pat+`)$`).MatchString(w[1]) {
 			return prog == "ip" && len(w) == 1
 		}
+		if deny, ok := writingFlags[prog]; ok && deny(w[1:]) {
+			return false // openssl x509 -out, caddy fmt --overwrite
+		}
 		if prog == "ip" {
 			for _, a := range w[2:] {
 				if slices.Contains([]string{"add", "del", "delete", "set", "flush", "change", "replace", "append", "up", "down"}, a) {
@@ -199,6 +202,11 @@ func readOnlyWords(w []string) bool {
 		return false
 	}
 	if prog == "docker" {
+		// docker top CONTAINER [ps options]: the daemon runs ps as root with them (aux e shows the
+		// container's environment), so only the container name alone stays read-only
+		if w[1] == "top" && len(w) > 3 {
+			return false
+		}
 		if second, ok := dockerSecond[w[1]]; ok {
 			return len(w) > 2 && slices.Contains(second, w[2])
 		}
@@ -271,7 +279,8 @@ var writingFlags = map[string]func(args []string) bool{
 	"ps": func(a []string) bool {
 		for i, x := range a {
 			value := i > 0 && slices.Contains([]string{"-o", "-O", "o", "O", "--format", "-p", "-u", "-U", "-C", "-G", "--sort", "--pid", "--user"}, a[i-1])
-			if !value && regexp.MustCompile(`^[a-zA-Z]+$`).MatchString(x) && strings.Contains(x, "e") {
+			// a BSD cluster can hold a pid too (ps e1234): any dashless word with an e outside an option's value
+			if !value && regexp.MustCompile(`^[a-zA-Z0-9]*e[a-zA-Z0-9]*$`).MatchString(x) {
 				return true
 			}
 		}
@@ -325,10 +334,10 @@ func curlReadOnly(args []string) bool {
 			}
 			i++
 		case len(a) > 1 && a[0] == '-' && a[1] != '-':
-			if strings.Trim(a[1:], "sSILvifkg46") != "" {
+			if strings.Trim(a[1:], "sSIvifkg46") != "" {
 				return false
 			}
-		case slices.Contains([]string{"--silent", "--show-error", "--head", "--location", "--verbose", "--include",
+		case slices.Contains([]string{"--silent", "--show-error", "--head", "--verbose", "--include",
 			"--fail", "--insecure", "--compressed", "--http1.1", "--http2", "--ipv4", "--ipv6", "--globoff"}, a):
 		default:
 			return false
@@ -352,7 +361,8 @@ func reachesOut(w []string) bool {
 	case "resolvectl":
 		return len(args) > 0 && args[0] == "query"
 	case "getent":
-		return len(args) > 0 && strings.Contains(args[0], "hosts")
+		// options may come first (getent -s dns hosts NAME): any hosts database looks a name up
+		return anyArg(args, func(x string) bool { return strings.Contains(x, "hosts") })
 	case "openssl":
 		return len(args) > 0 && args[0] == "s_client"
 	case "git":
@@ -388,12 +398,13 @@ func reachesOut(w []string) bool {
 }
 
 // localHost is this machine or its local network, by address (a name could resolve anywhere).
+// Link-local is left out: 169.254.169.254 is the cloud's metadata service (instance secrets).
 func localHost(h string) bool {
 	if h == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(strings.Trim(h, "[]"))
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
 }
 
 // gitReadOnly keeps git's inspecting subcommands from writing files or changing refs.
