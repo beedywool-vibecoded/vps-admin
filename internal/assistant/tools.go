@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
+	"os/user"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beedywool/vps-admin/internal/deploy"
@@ -253,7 +256,9 @@ func (dp *Deps) execute(ctx context.Context, d *toolDef, c *call) (string, error
 		log, _ := dp.Store.DeploymentLog(ctx, id)
 		return fmt.Sprintf("status: %s\nerror: %s\n\n%s", d.Status, d.Error, log), nil
 	case "run_command":
-		return dp.shell(ctx, c.Command)
+		// Read commands run without the owner's approval: as the unprivileged agent user
+		k, _ := Classify(c.Command)
+		return dp.shell(ctx, c.Command, k == Read)
 	case "list_scripts":
 		list, err := dp.Scripts.List()
 		if err != nil {
@@ -307,15 +312,42 @@ func (dp *Deps) execute(ctx context.Context, d *toolDef, c *call) (string, error
 	return "", fmt.Errorf("unknown tool %s", d.name)
 }
 
-// shell runs a command as the agent user. sudo becomes `sudo -n` so commands outside the
-// allowlist fail instead of waiting for a password.
-func (dp *Deps) shell(ctx context.Context, command string) (string, error) {
+// AgentUser runs the commands nobody approved. The installer creates it with no login, no docker
+// group, no sudo rule of its own and no access to the panel's data or config, so a command that
+// slips past Classify still can't read the panel's secrets or act as root.
+const AgentUser = "vps-admin-agent"
+
+// agentAvailable: older installs have no agent user until the installer runs again; they keep the
+// service user, as before.
+var agentAvailable = func() bool {
+	_, err := user.Lookup(AgentUser)
+	return err == nil
+}
+
+var warnNoAgent sync.Once
+
+// shellCommand builds the process for a command: unattended ones through sudo as AgentUser.
+func shellCommand(ctx context.Context, command string, unattended bool) *exec.Cmd {
+	if unattended {
+		if agentAvailable() {
+			return exec.CommandContext(ctx, "sudo", "-n", "-H", "-u", AgentUser, "--", "/bin/sh", "-c", command)
+		}
+		warnNoAgent.Do(func() {
+			log.Printf("assistant: no %s user, read-only commands run as the service user (run the installer again)", AgentUser)
+		})
+	}
+	return exec.CommandContext(ctx, "sh", "-c", command)
+}
+
+// shell runs a command: as AgentUser when nobody approved it, else as the service user. sudo
+// becomes `sudo -n` so commands outside the allowlist fail instead of waiting for a password.
+func (dp *Deps) shell(ctx context.Context, command string, unattended bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if rest, ok := strings.CutPrefix(strings.TrimSpace(command), "sudo "); ok && !strings.HasPrefix(rest, "-n ") {
 		command = "sudo -n " + rest
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := shellCommand(ctx, command, unattended)
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + dp.DataDir, "LANG=C.UTF-8", "TERM=dumb"}
 	cmd.Dir = "/"
 	var out bytes.Buffer

@@ -155,6 +155,17 @@ for g in docker systemd-journal adm; do
 	getent group "$g" >/dev/null && usermod -aG "$g" vps-admin
 done
 
+# The assistant's commands that run without approval run as this user: no login, no docker, no
+# sudo rule of its own, and no access to /var/lib/vps-admin or /etc/vps-admin. It reads logs only.
+if ! id vps-admin-agent >/dev/null 2>&1; then
+	say "Creating the vps-admin-agent system user"
+	useradd --system --home-dir /var/lib/vps-admin-agent --shell /usr/sbin/nologin vps-admin-agent
+fi
+for g in systemd-journal adm; do
+	getent group "$g" >/dev/null && usermod -aG "$g" vps-admin-agent
+done
+install -d -o vps-admin-agent -g vps-admin-agent -m 700 /var/lib/vps-admin-agent
+
 install -d -o vps-admin -g vps-admin -m 755 /opt/vps-admin/bin
 install -d -o vps-admin -g vps-admin -m 700 /var/lib/vps-admin
 install -d -o root -g vps-admin -m 750 /etc/vps-admin
@@ -269,6 +280,8 @@ allow systemctl "start *" "stop *" "restart *" "reload *" "reboot"
 rules+="vps-admin ALL=(root) NOPASSWD: /opt/vps-admin/run-script *"$'\n'
 # Publishing through nginx, certbot or tailscale serve, with checked arguments.
 rules+="vps-admin ALL=(root) NOPASSWD: /opt/vps-admin/proxy-helper *"$'\n'
+# The assistant's unapproved commands, as the unprivileged agent user (never as root).
+rules+="vps-admin ALL=(vps-admin-agent) NOPASSWD: /bin/sh -c *"$'\n'
 # Mounting the backup Drive as a fixed systemd unit.
 rules+="vps-admin ALL=(root) NOPASSWD: /opt/vps-admin/storage-helper *"$'\n'
 printf '# Managed by the VPS Admin installer, rewritten on every run.\nDefaults:vps-admin !requiretty\n%s' "$rules" > "$TMP/sudoers"
