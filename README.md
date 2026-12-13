@@ -216,6 +216,7 @@ Ouvre ensuite le domaine, tape le code, crée ta passkey. Pour le client PWA ou 
 - Variables d'environnement, clé GitHub App et clés des fournisseurs d'IA **chiffrées** (AES-GCM).
 - L'assistant ne peut jamais supprimer de volumes, toucher à SSH ou au pare-feu, lire des clés, ni éteindre le serveur.
 - Ce qui affiche des secrets (fichiers `.env`, `docker inspect`, environnement des services) ou contacte une autre machine que le serveur et son réseau local (curl, ping, dig) attend aussi ton accord.
+- Les commandes lancées sans ton accord tournent sous `vps-admin-agent`, un compte sans sudo ni docker qui ne lit ni les données ni la configuration du panneau (relance l'installeur pour le créer).
 
 </td>
 </tr>
