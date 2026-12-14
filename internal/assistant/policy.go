@@ -142,6 +142,11 @@ func Classify(command string) (Kind, string) {
 		if words[0] == "sudo" {
 			return Change, "runs as root"
 		}
+		// Unapproved commands run as vps-admin-agent, which has no Docker access (Docker is root):
+		// list_containers and container_logs read containers without approval
+		if words[0] == "docker" || (words[0] == "timeout" && slices.Contains(words, "docker")) {
+			return Change, "uses Docker"
+		}
 		if !readOnlyWords(words) {
 			return Change, words[0] + " can change the system"
 		}

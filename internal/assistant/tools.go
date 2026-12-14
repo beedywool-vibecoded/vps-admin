@@ -57,7 +57,7 @@ var defs = []toolDef{
 	{"list_scripts", "Scripts the administrator linked for the panel (sudo vps-admin link), with their description.", map[string]any{}, Read},
 	{"run_script", "Run one of the linked scripts and wait for it (up to 10 minutes). Always needs the administrator's approval.",
 		map[string]any{"name": str("Script name, from list_scripts"), "args": str("Arguments, space separated, quotes allowed; empty for none"), "purpose": str("One sentence: why")}, Change},
-	{"run_command", "Run a shell command on the server as the unprivileged vps-admin user (sh -c, 60 s timeout). Read-only commands may run right away; anything that changes the system waits for the administrator's approval. `sudo` only works for systemctl start/stop/restart/reload and a few status commands.",
+	{"run_command", "Run a shell command on the server (sh -c, 60 s timeout). Read-only commands run right away as vps-admin-agent, a user without sudo, Docker or the panel's files; anything else waits for the administrator's approval and then runs as vps-admin. Use list_containers and container_logs for containers: docker commands here need approval. `sudo` only works for systemctl start/stop/restart/reload and a few status commands.",
 		map[string]any{"command": str("The command line"), "purpose": str("One sentence for the administrator: what this does and why")}, ""},
 	{"service_action", "Start, stop, restart or reload a systemd service. Always needs the administrator's approval.",
 		map[string]any{"name": str("Service name"), "action": enum("Action", "start", "stop", "restart", "reload"), "purpose": str("One sentence: why, and the expected impact")}, Change},

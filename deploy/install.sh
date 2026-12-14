@@ -159,7 +159,12 @@ done
 # sudo rule of its own, and no access to /var/lib/vps-admin or /etc/vps-admin. It reads logs only.
 if ! id vps-admin-agent >/dev/null 2>&1; then
 	say "Creating the vps-admin-agent system user"
-	useradd --system --home-dir /var/lib/vps-admin-agent --shell /usr/sbin/nologin vps-admin-agent
+	# A fixed, unusual id: system ids count down from 999, which database images (postgres, redis,
+	# mysql) run as; sharing a container's id would let it read that container's environment.
+	uid_opt=""
+	getent passwd 61917 >/dev/null || getent group 61917 >/dev/null || uid_opt="-u 61917 -U"
+	# shellcheck disable=SC2086
+	useradd --system $uid_opt --home-dir /var/lib/vps-admin-agent --shell /usr/sbin/nologin vps-admin-agent
 fi
 for g in systemd-journal adm; do
 	getent group "$g" >/dev/null && usermod -aG "$g" vps-admin-agent
